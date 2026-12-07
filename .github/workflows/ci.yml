@@ -29,7 +29,13 @@ jobs:
         run: docker build -t lore-web .
       - name: Health check answers
         run: |
-          docker run -d --name lore-web -p 8090:8090 lore-web
+          # The identity provider is discovered on first login, so placeholder
+          # endpoints are enough for the health check.
+          docker run -d --name lore-web -p 8090:8090 \
+            -e LORE_WEB_OIDC_ISSUER=https://idp.invalid/ \
+            -e LORE_WEB_CLIENT_ID=ci \
+            -e LORE_WEB_REDIRECT_URI=https://lore-web.invalid/auth/callback \
+            lore-web
           for _ in $(seq 20); do
             curl -sf http://localhost:8090/healthz && exit 0
             sleep 1

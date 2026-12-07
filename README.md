@@ -26,12 +26,32 @@ Before pushing: `npm run format:check`, `npm run lint`, `npm run typecheck`,
 The backend runs its TypeScript directly on Node (type stripping), so code
 under `src/server` must use erasable syntax only; `tsc` enforces it.
 
+### How it talks to Lore
+
+The browser talks only to the backend. The backend signs the user in at the
+OIDC provider (authorization code with PKCE), exchanges the ID token at
+kaguya-auth (`UrcAuthApi.ExchangeExternalTokenForUserToken`) for the user's
+Lore token, and keeps that token in an in-memory session behind an HttpOnly
+cookie. The browser calls Lore's own gRPC services over the Connect protocol
+under `/api/lore`; the backend forwards each call to loreserver with the
+user's token, for the methods allowlisted in
+[src/server/lore/index.ts](src/server/lore/index.ts). Sessions do not survive
+a restart, so run a single replica.
+
 ### Configuration
 
-| Variable              | Default        | Meaning                              |
-| --------------------- | -------------- | ------------------------------------ |
-| `LORE_WEB_LISTEN`     | `0.0.0.0:8090` | `<host>:<port>` or `[<ipv6>]:<port>` |
-| `LORE_WEB_STATIC_DIR` | `dist/web`     | Built SPA served by the backend      |
+| Variable                | Default             | Meaning                                                                                           |
+| ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------- |
+| `LORE_WEB_OIDC_ISSUER`  | required            | OIDC issuer URL, exactly as the provider states it                                                |
+| `LORE_WEB_CLIENT_ID`    | required            | Public OIDC client ID                                                                             |
+| `LORE_WEB_REDIRECT_URI` | required            | `https://<host>/auth/callback`, registered at the provider; `http` drops `Secure` from the cookie |
+| `LORE_WEB_AUTH_GRPC`    | `http://auth:8080`  | kaguya-auth's gRPC endpoint                                                                       |
+| `LORE_WEB_LORE_GRPC`    | `http://lore:41337` | loreserver's gRPC endpoint                                                                        |
+| `LORE_WEB_LISTEN`       | `0.0.0.0:8090`      | `<host>:<port>` or `[<ipv6>]:<port>`                                                              |
+| `LORE_WEB_STATIC_DIR`   | `dist/web`          | Built SPA served by the backend                                                                   |
+
+With `npm run dev:web`, register `http://localhost:5173/auth/callback` as the
+redirect URI so the session cookie lands on Vite's origin.
 
 ### Lore protocol
 
