@@ -1,8 +1,10 @@
-import { Code, ConnectError } from "@connectrpc/connect";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { Repository } from "#gen/lore/model/v1/model_pb.js";
 import { hex } from "./hex.ts";
+import { LoadError } from "./LoadError.tsx";
 import { repositoryService } from "./lore.ts";
+import { splitRepositoryName } from "./repository-name.ts";
 
 async function listRepositories(): Promise<Repository[]> {
   const repos: Repository[] = [];
@@ -10,6 +12,16 @@ async function listRepositories(): Promise<Repository[]> {
     if (repository) repos.push(repository);
   }
   return repos;
+}
+
+function RepoName({ name }: { name: string }) {
+  const path = splitRepositoryName(name);
+  if (path === undefined) return name;
+  return (
+    <Link to="/$owner/$repo" params={path}>
+      {name}
+    </Link>
+  );
 }
 
 export function RepoList() {
@@ -22,24 +34,19 @@ export function RepoList() {
   if (repos.isPending) {
     body = <p className="muted">Loading…</p>;
   } else if (repos.isError) {
-    body =
-      ConnectError.from(repos.error).code === Code.Unauthenticated ? (
-        <p className="error">
-          Your session has ended. <a href="/auth/login">Sign in again</a>.
-        </p>
-      ) : (
-        <p className="error">Could not load repositories.</p>
-      );
+    body = <LoadError error={repos.error} what="repositories" />;
   } else if (repos.data.length === 0) {
     body = <p className="muted">You have access to no repositories yet.</p>;
   } else {
     body = (
-      <ul className="repos">
+      <ul className="cards">
         {repos.data.map((repo) => {
           const id = hex(repo.id);
           return (
             <li key={id}>
-              <div className="name">{repo.name}</div>
+              <div className="name">
+                <RepoName name={repo.name} />
+              </div>
               {repo.description && (
                 <div className="desc">{repo.description}</div>
               )}
