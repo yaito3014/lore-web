@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the release image
+        run: docker build -t lore-web .
+      - name: Health check answers
+        run: |
+          docker run -d --name lore-web -p 8090:8090 lore-web
+          for _ in $(seq 20); do
+            curl -sf http://localhost:8090/healthz && exit 0
+            sleep 1
+          done
+          docker logs lore-web
+          exit 1
