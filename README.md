@@ -32,7 +32,11 @@ The browser talks only to the backend. The backend signs the user in at the
 OIDC provider (authorization code with PKCE), exchanges the ID token at
 kaguya-auth (`UrcAuthApi.ExchangeExternalTokenForUserToken`) for the user's
 Lore token, and keeps that token in an in-memory session behind an HttpOnly
-cookie. Sessions do not survive a restart, so run a single replica.
+cookie. The browser calls Lore's own gRPC services over the Connect protocol
+under `/api/lore`; the backend forwards each call to loreserver with the
+user's token, for the methods allowlisted in
+[src/server/lore/index.ts](src/server/lore/index.ts). Sessions do not survive
+a restart, so run a single replica.
 
 ### Configuration
 

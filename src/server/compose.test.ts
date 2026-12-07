@@ -1,5 +1,10 @@
+import { create } from "@bufbuild/protobuf";
+import { createClient } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-web";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { UrcAuthApi } from "#gen/auth_api_pb.js";
+import { RepositorySchema } from "#gen/lore/model/v1/model_pb.js";
+import { RepositoryService } from "#gen/lore/repository/v1/repository_pb.js";
 import { composeApp } from "./compose.ts";
 import { loadConfig } from "./config.ts";
 import { startGrpcServer } from "./testing/grpc-server.ts";
@@ -11,6 +16,7 @@ let backends: Awaited<ReturnType<typeof startGrpcServer>>;
 
 beforeAll(async () => {
   idp = await startOidcIssuer({ clientId });
+  // kaguya-auth and loreserver, both on one fake gRPC server.
   backends = await startGrpcServer((router) => {
     router.service(UrcAuthApi, {
       exchangeExternalTokenForUserToken: ({ externalToken }) => ({
@@ -22,6 +28,16 @@ beforeAll(async () => {
         },
       }),
     });
+    router.service(RepositoryService, {
+      async *repositoryList(_, ctx) {
+        if (
+          ctx.requestHeader.get("authorization") ===
+          "Bearer lore-token-for:true"
+        ) {
+          yield { repository: create(RepositorySchema, { name: "alpha" }) };
+        }
+      },
+    });
   });
 });
 afterAll(async () => {
@@ -30,7 +46,7 @@ afterAll(async () => {
 });
 
 describe("composeApp", () => {
-  it("signs in through the identity provider and kaguya-auth, and signs out", async () => {
+  it("signs in, lists repositories as the user, and signs out", async () => {
     const app = composeApp(
       loadConfig({
         LORE_WEB_OIDC_ISSUER: idp.issuer,
@@ -59,6 +75,25 @@ describe("composeApp", () => {
 
     const me = await app.request("/api/me", { headers: { cookie } });
     expect(await me.json()).toEqual({ userId: "alice", userName: "Alice" });
+
+    const lore = createClient(
+      RepositoryService,
+      createConnectTransport({
+        baseUrl: "https://lore.example/api/lore",
+        fetch: (input, init) => {
+          const headers = new Headers(init?.headers);
+          headers.set("cookie", cookie);
+          return Promise.resolve(
+            app.request(String(input), { ...init, headers }),
+          );
+        },
+      }),
+    );
+    const names: string[] = [];
+    for await (const { repository } of lore.repositoryList({})) {
+      names.push(repository?.name ?? "");
+    }
+    expect(names).toEqual(["alpha"]);
 
     await app.request("/auth/logout", { headers: { cookie } });
     expect((await app.request("/api/me", { headers: { cookie } })).status).toBe(

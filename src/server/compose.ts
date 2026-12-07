@@ -5,13 +5,14 @@ import {
   createKaguyaAuthIssuer,
   createOidcProvider,
 } from "#auth";
+import { createLoreProxy } from "#lore";
 import { createLoginStore, createSessionStore, type Clock } from "#session";
 import { createApp } from "./app.ts";
 import type { Config } from "./config.ts";
 
 const LOGIN_TTL_SECONDS = 600;
 
-/** Wires the concrete identity provider and kaguya-auth client. */
+/** Wires the concrete identity provider, kaguya-auth and loreserver clients. */
 export function composeApp(config: Config, now: Clock): Hono {
   const sessions = createSessionStore({ now });
   const auth = createAuthRoutes({
@@ -28,5 +29,9 @@ export function composeApp(config: Config, now: Clock): Hono {
     now,
     secureCookies: config.secureCookies,
   });
-  return createApp({ staticDir: config.staticDir, routes: [auth] });
+  const lore = createLoreProxy({
+    transport: createGrpcTransport({ baseUrl: config.loreGrpc }),
+    sessions,
+  });
+  return createApp({ staticDir: config.staticDir, routes: [auth, lore] });
 }
