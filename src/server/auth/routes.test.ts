@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoginStore, createSessionStore, SESSION_COOKIE } from "#session";
 import {
   createAuthRoutes,
+  LOGIN_COOKIE,
   type IdentityProvider,
   type LoreTokenIssuer,
 } from "./routes.ts";
@@ -43,14 +44,27 @@ function setup(
   return { app, sessions };
 }
 
-function cookieValue(res: Response): string | undefined {
-  const header = res.headers.get("set-cookie") ?? "";
-  return new RegExp(`${SESSION_COOKIE}=([^;]*)`).exec(header)?.[1];
+function setCookie(res: Response, name: string): string | undefined {
+  return res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
 }
 
-async function logIn(app: ReturnType<typeof setup>["app"]) {
-  await app.request("/auth/login");
-  return app.request("/auth/callback?code=c1&state=state-1");
+function cookieValue(res: Response, name = SESSION_COOKIE): string | undefined {
+  return /^[^=]+=([^;]*)/.exec(setCookie(res, name) ?? "")?.[1];
+}
+
+type App = ReturnType<typeof setup>["app"];
+
+/** Starts a login and returns the Cookie header the browser sends back on the callback. */
+async function startLogin(app: App): Promise<string> {
+  const res = await app.request("/auth/login");
+  return `${LOGIN_COOKIE}=${cookieValue(res, LOGIN_COOKIE)}`;
+}
+
+async function logIn(app: App) {
+  const cookie = await startLogin(app);
+  return app.request("/auth/callback?code=c1&state=state-1", {
+    headers: { cookie },
+  });
 }
 
 beforeEach(() => {
@@ -74,6 +88,16 @@ describe("GET /auth/login", () => {
     });
     expect((await app.request("/auth/login")).status).toBe(502);
   });
+
+  it("binds the login to this browser with a cookie holding the state", async () => {
+    const res = await setup().app.request("/auth/login");
+    expect(cookieValue(res, LOGIN_COOKIE)).toBe("state-1");
+    const cookie = setCookie(res, LOGIN_COOKIE) ?? "";
+    expect(cookie).toMatch(/HttpOnly/);
+    expect(cookie).toMatch(/Secure/);
+    expect(cookie).toMatch(/SameSite=Lax/);
+    expect(cookie).toMatch(/Path=\/auth\/callback/);
+  });
 });
 
 describe("GET /auth/callback", () => {
@@ -83,12 +107,13 @@ describe("GET /auth/callback", () => {
 
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("/");
-    const setCookie = res.headers.get("set-cookie") ?? "";
-    expect(setCookie).toMatch(/HttpOnly/);
-    expect(setCookie).toMatch(/Secure/);
-    expect(setCookie).toMatch(/SameSite=Lax/);
-    expect(setCookie).toMatch(/Path=\//);
-    expect(setCookie).toMatch(/Max-Age=3600/);
+    const cookie = setCookie(res, SESSION_COOKIE) ?? "";
+    expect(cookie).toMatch(/HttpOnly/);
+    expect(cookie).toMatch(/Secure/);
+    expect(cookie).toMatch(/SameSite=Lax/);
+    expect(cookie).toMatch(/Path=\//);
+    expect(cookie).toMatch(/Max-Age=3600/);
+    expect(setCookie(res, LOGIN_COOKIE)).toMatch(/Max-Age=0/);
     expect(sessions.get(cookieValue(res) ?? "")).toEqual({
       token: "lore-token(id-token-for-c1)",
       userId: "u1",
@@ -121,8 +146,8 @@ describe("GET /auth/callback", () => {
     ["an unknown state", "/auth/callback?code=c1&state=forged"],
   ])("fails the login on %s", async (_, path) => {
     const { app } = setup();
-    await app.request("/auth/login");
-    const res = await app.request(path);
+    const cookie = await startLogin(app);
+    const res = await app.request(path, { headers: { cookie } });
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("/?login=failed");
     expect(cookieValue(res)).toBeUndefined();
@@ -130,9 +155,40 @@ describe("GET /auth/callback", () => {
 
   it("does not accept the same state twice", async () => {
     const { app } = setup();
-    await logIn(app);
+    const cookie = await startLogin(app);
+    const callback = "/auth/callback?code=c1&state=state-1";
+    await app.request(callback, { headers: { cookie } });
+    const res = await app.request(callback, { headers: { cookie } });
+    expect(res.headers.get("location")).toBe("/?login=failed");
+  });
+
+  it("fails a callback from a browser that did not start the login", async () => {
+    const { app } = setup();
+    await startLogin(app);
     const res = await app.request("/auth/callback?code=c1&state=state-1");
     expect(res.headers.get("location")).toBe("/?login=failed");
+    expect(cookieValue(res)).toBeUndefined();
+  });
+
+  it("fails a callback whose state is not the one this browser started", async () => {
+    const { app } = setup();
+    await startLogin(app);
+    const res = await app.request("/auth/callback?code=c1&state=state-1", {
+      headers: { cookie: `${LOGIN_COOKIE}=state-of-another-login` },
+    });
+    expect(res.headers.get("location")).toBe("/?login=failed");
+    expect(cookieValue(res)).toBeUndefined();
+  });
+
+  it("leaves the login for its own browser after a foreign callback fails", async () => {
+    const { app } = setup();
+    const cookie = await startLogin(app);
+    await app.request("/auth/callback?code=c1&state=state-1");
+    const res = await app.request("/auth/callback?code=c1&state=state-1", {
+      headers: { cookie },
+    });
+    expect(res.headers.get("location")).toBe("/");
+    expect(cookieValue(res)).toBeDefined();
   });
 
   it("fails the login when the token exchange fails", async () => {

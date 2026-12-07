@@ -66,12 +66,18 @@ describe("composeApp", () => {
     expect(callbackUrl.origin + callbackUrl.pathname).toBe(
       "https://lore.example/auth/callback",
     );
+    // Cookies as a browser would send them back.
+    const cookieFrom = (res: Response, name: string) =>
+      res.headers
+        .getSetCookie()
+        .find((c) => c.startsWith(`${name}=`))
+        ?.split(";")[0] ?? "";
     const callback = await app.request(
       callbackUrl.pathname + callbackUrl.search,
+      { headers: { cookie: cookieFrom(login, "lore_web_login") } },
     );
     expect(callback.headers.get("location")).toBe("/");
-    const cookie =
-      (callback.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const cookie = cookieFrom(callback, "lore_web_session");
 
     const me = await app.request("/api/me", { headers: { cookie } });
     expect(await me.json()).toEqual({ userId: "alice", userName: "Alice" });

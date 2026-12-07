@@ -42,6 +42,14 @@ export interface AuthRoutesDeps {
 
 const FALLBACK_SESSION_SECONDS = 3600;
 
+/**
+ * Holds the state of the login this browser started. The callback must present
+ * it, so a callback URL from someone else's login cannot sign this browser in
+ * (RFC 6749 section 10.12).
+ */
+export const LOGIN_COOKIE = "lore_web_login";
+const LOGIN_COOKIE_PATH = "/auth/callback";
+
 export function createAuthRoutes({
   idp,
   issuer,
@@ -57,6 +65,12 @@ export function createAuthRoutes({
     try {
       const { url, state, codeVerifier } = await idp.startLogin();
       logins.start(state, { codeVerifier });
+      setCookie(c, LOGIN_COOKIE, state, {
+        httpOnly: true,
+        secure: secureCookies,
+        sameSite: "Lax",
+        path: LOGIN_COOKIE_PATH,
+      });
       return c.redirect(url.href, 303);
     } catch (e) {
       console.error("login:", e);
@@ -73,6 +87,16 @@ export function createAuthRoutes({
         console.error("callback: identity provider error:", error);
       return c.redirect(loginFailed, 303);
     }
+    // Checked before the login is taken, so a foreign callback cannot use up
+    // the login of the browser that started it.
+    if (getCookie(c, LOGIN_COOKIE) !== state) {
+      console.error("callback: state does not match this browser's login");
+      return c.redirect(loginFailed, 303);
+    }
+    deleteCookie(c, LOGIN_COOKIE, {
+      path: LOGIN_COOKIE_PATH,
+      secure: secureCookies,
+    });
     const login = logins.take(state);
     if (login === undefined) {
       console.error("callback: unknown or expired state");
