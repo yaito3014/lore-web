@@ -1,37 +1,31 @@
 import { create } from "@bufbuild/protobuf";
-import { Code, ConnectError, createClient } from "@connectrpc/connect";
+import {
+  Code,
+  ConnectError,
+  createClient,
+  encodeBinaryHeader,
+  type ConnectRouter,
+} from "@connectrpc/connect";
 import { createGrpcTransport } from "@connectrpc/connect-node";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { afterEach, describe, expect, it } from "vitest";
-import { RepositorySchema } from "#gen/lore/model/v1/model_pb.js";
+import { BranchSchema, RepositorySchema } from "#gen/lore/model/v1/model_pb.js";
 import { RepositoryService } from "#gen/lore/repository/v1/repository_pb.js";
+import { RevisionService } from "#gen/lore/revision/v1/revision_pb.js";
 import { createSessionStore, SESSION_COOKIE } from "#session";
 import { startGrpcServer } from "../testing/grpc-server.ts";
-import { createLoreProxy } from "./index.ts";
+import { createLoreProxy, PARTITION_HEADER } from "./index.ts";
 
 let close: (() => Promise<void>) | undefined;
 afterEach(() => close?.());
 
+const repoId = new Uint8Array(16).fill(0xab);
+
 const repo = (name: string) =>
   create(RepositorySchema, { id: new Uint8Array([0xab, 0x01]), name });
 
-async function setup(
-  repositoryList: (
-    req: unknown,
-    authorization: string | null,
-  ) => AsyncIterable<{ repository: ReturnType<typeof repo> }>,
-) {
-  const upstreamCalls: string[] = [];
-  const server = await startGrpcServer((router) =>
-    router.service(RepositoryService, {
-      repositoryList: (req, ctx) =>
-        repositoryList(req, ctx.requestHeader.get("authorization")),
-      repositoryDelete: () => {
-        upstreamCalls.push("repositoryDelete");
-        return {};
-      },
-    }),
-  );
+async function setup(upstream: (router: ConnectRouter) => void) {
+  const server = await startGrpcServer(upstream);
   close = server.close;
   const sessions = createSessionStore({ now: () => 0 });
   const app = createLoreProxy({
@@ -56,7 +50,7 @@ async function setup(
       userName: "Alice",
       expiresAt: 100,
     })}`;
-  return { browser, signIn, upstreamCalls };
+  return { browser, signIn };
 }
 
 async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
@@ -68,11 +62,15 @@ async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
 describe("createLoreProxy", () => {
   it("streams RepositoryList from loreserver with the session's token", async () => {
     let seenAuthorization: string | null = null;
-    const { browser, signIn } = await setup(async function* (_, authorization) {
-      seenAuthorization = authorization;
-      yield { repository: repo("alpha") };
-      yield { repository: repo("beta") };
-    });
+    const { browser, signIn } = await setup((router) =>
+      router.service(RepositoryService, {
+        async *repositoryList(_, ctx) {
+          seenAuthorization = ctx.requestHeader.get("authorization");
+          yield { repository: repo("alpha") };
+          yield { repository: repo("beta") };
+        },
+      }),
+    );
     const client = createClient(RepositoryService, browser(signIn()));
     const responses = await collect(client.repositoryList({}));
     expect(responses.map((r) => r.repository?.name)).toEqual(["alpha", "beta"]);
@@ -80,12 +78,34 @@ describe("createLoreProxy", () => {
     expect(seenAuthorization).toBe("Bearer lore-token");
   });
 
+  it("answers RepositoryGet from loreserver", async () => {
+    let seenName: string | undefined;
+    const { browser, signIn } = await setup((router) =>
+      router.service(RepositoryService, {
+        repositoryGet(req) {
+          if (req.query.case === "name") seenName = req.query.value;
+          return { repository: repo("alice/game") };
+        },
+      }),
+    );
+    const client = createClient(RepositoryService, browser(signIn()));
+    const response = await client.repositoryGet({
+      query: { case: "name", value: "alice/game" },
+    });
+    expect(response.repository?.name).toBe("alice/game");
+    expect(seenName).toBe("alice/game");
+  });
+
   it("refuses a caller without a session before reaching loreserver", async () => {
     let called = false;
-    const { browser } = await setup(async function* () {
-      called = true;
-      yield* [];
-    });
+    const { browser } = await setup((router) =>
+      router.service(RepositoryService, {
+        async *repositoryList() {
+          called = true;
+          yield* [];
+        },
+      }),
+    );
     const client = createClient(RepositoryService, browser());
     await expect(collect(client.repositoryList({}))).rejects.toMatchObject({
       code: Code.Unauthenticated,
@@ -94,10 +114,14 @@ describe("createLoreProxy", () => {
   });
 
   it("passes loreserver's error code on", async () => {
-    const { browser, signIn } = await setup(async function* () {
-      yield* [];
-      throw new ConnectError("denied", Code.PermissionDenied);
-    });
+    const { browser, signIn } = await setup((router) =>
+      router.service(RepositoryService, {
+        async *repositoryList() {
+          yield* [];
+          throw new ConnectError("denied", Code.PermissionDenied);
+        },
+      }),
+    );
     const client = createClient(RepositoryService, browser(signIn()));
     await expect(collect(client.repositoryList({}))).rejects.toMatchObject({
       code: Code.PermissionDenied,
@@ -105,13 +129,92 @@ describe("createLoreProxy", () => {
   });
 
   it("answers methods outside the allowlist as unimplemented", async () => {
-    const { browser, signIn, upstreamCalls } = await setup(
-      async function* () {},
+    let called = false;
+    const { browser, signIn } = await setup((router) =>
+      router.service(RepositoryService, {
+        repositoryDelete() {
+          called = true;
+          return {};
+        },
+      }),
     );
     const client = createClient(RepositoryService, browser(signIn()));
     await expect(client.repositoryDelete({})).rejects.toMatchObject({
       code: Code.Unimplemented,
     });
-    expect(upstreamCalls).toEqual([]);
+    expect(called).toBe(false);
+  });
+
+  describe("repository-scoped calls", () => {
+    async function setupBranchList() {
+      const seen: { partition?: string | null; repositoryId?: string | null } =
+        {};
+      const { browser, signIn } = await setup((router) =>
+        router.service(RevisionService, {
+          async *branchList(_, ctx) {
+            seen.partition = ctx.requestHeader.get(PARTITION_HEADER);
+            seen.repositoryId = ctx.requestHeader.get("urc-repository-id-bin");
+            yield { branch: create(BranchSchema, { name: "main" }) };
+          },
+        }),
+      );
+      const client = createClient(RevisionService, browser(signIn()));
+      return { client, seen };
+    }
+
+    it("forwards the repository the browser names to loreserver", async () => {
+      const { client, seen } = await setupBranchList();
+      const responses = await collect(
+        client.branchList(
+          {},
+          { headers: { [PARTITION_HEADER]: encodeBinaryHeader(repoId) } },
+        ),
+      );
+      expect(responses.map((r) => r.branch?.name)).toEqual(["main"]);
+      expect(seen.partition).toBe(encodeBinaryHeader(repoId));
+    });
+
+    it.each([
+      ["an id shorter than 16 bytes", new Uint8Array(15).fill(0xab)],
+      ["an id longer than 16 bytes", new Uint8Array(17).fill(0xab)],
+      ["the namespace root's all-zero id", new Uint8Array(16)],
+    ])("refuses %s before reaching loreserver", async (_, id) => {
+      const { client, seen } = await setupBranchList();
+      await expect(
+        collect(
+          client.branchList(
+            {},
+            { headers: { [PARTITION_HEADER]: encodeBinaryHeader(id) } },
+          ),
+        ),
+      ).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(seen).toEqual({});
+    });
+
+    it("refuses a repository header that is not base64", async () => {
+      const { client, seen } = await setupBranchList();
+      await expect(
+        collect(
+          client.branchList({}, { headers: { [PARTITION_HEADER]: "!!" } }),
+        ),
+      ).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(seen).toEqual({});
+    });
+
+    it("does not pass the legacy repository header on", async () => {
+      const { client, seen } = await setupBranchList();
+      await collect(
+        client.branchList(
+          {},
+          {
+            headers: {
+              [PARTITION_HEADER]: encodeBinaryHeader(repoId),
+              "urc-repository-id-bin": encodeBinaryHeader(new Uint8Array(16)),
+            },
+          },
+        ),
+      );
+      expect(seen.repositoryId).toBeNull();
+    });
   });
 });
