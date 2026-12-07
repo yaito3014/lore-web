@@ -6,6 +6,8 @@ import {
   createConnectRouter,
   createContextKey,
   createContextValues,
+  decodeBinaryHeader,
+  encodeBinaryHeader,
   type HandlerContext,
   type ServiceImpl,
   type Transport,
@@ -16,6 +18,7 @@ import {
 } from "@connectrpc/connect/protocol";
 import { Hono } from "hono";
 import { RepositoryService } from "#gen/lore/repository/v1/repository_pb.js";
+import { RevisionService } from "#gen/lore/revision/v1/revision_pb.js";
 import { currentSession, type SessionStore } from "#session";
 
 /** Where the browser reaches the proxied Lore services. */
@@ -27,8 +30,37 @@ const LORE_API_PREFIX = "/api/lore";
  * would authorize them per user.
  */
 const ALLOWED: ReadonlyArray<readonly [DescService, readonly string[]]> = [
-  [RepositoryService, ["repositoryList"]],
+  [RepositoryService, ["repositoryList", "repositoryGet"]],
+  [RevisionService, ["branchList"]],
 ];
+
+/**
+ * The request header naming the repository a repository-scoped call acts on,
+ * as loreserver reads it.
+ */
+export const PARTITION_HEADER = "lore-partition-bin";
+
+const REPOSITORY_ID_LENGTH = 16;
+
+/**
+ * Re-encodes the repository the browser names after checking it. loreserver
+ * zero-pads or truncates an id of the wrong length, which could land a call on
+ * the all-zero namespace-root partition holding the deployment's name table.
+ */
+function partitionHeader(ctx: HandlerContext): Record<string, string> {
+  const value = ctx.requestHeader.get(PARTITION_HEADER);
+  if (value === null) return {};
+  let id: Uint8Array;
+  try {
+    id = decodeBinaryHeader(value);
+  } catch {
+    throw new ConnectError("malformed repository id", Code.InvalidArgument);
+  }
+  if (id.length !== REPOSITORY_ID_LENGTH || id.every((b) => b === 0)) {
+    throw new ConnectError("invalid repository id", Code.InvalidArgument);
+  }
+  return { [PARTITION_HEADER]: encodeBinaryHeader(id) };
+}
 
 const loreToken = createContextKey<string | undefined>(undefined, {
   description: "the caller's Lore token",
@@ -39,7 +71,10 @@ function callOptions(ctx: HandlerContext) {
   if (token === undefined) {
     throw new ConnectError("not signed in", Code.Unauthenticated);
   }
-  return { headers: { authorization: `Bearer ${token}` }, signal: ctx.signal };
+  return {
+    headers: { authorization: `Bearer ${token}`, ...partitionHeader(ctx) },
+    signal: ctx.signal,
+  };
 }
 
 type Call = (req: unknown, options: ReturnType<typeof callOptions>) => unknown;
