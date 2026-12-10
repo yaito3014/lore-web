@@ -15,7 +15,7 @@ that read that file (fnm, nodenv, mise with `idiomatic_version_file_enable_tools
 including `node`) pick it up.
 
 ```sh
-npm ci          # also generates src/gen from proto/
+npm ci          # also generates src/gen from proto/ and api/
 npm run dev:server
 npm run dev:web # Vite on :5173, proxying /api, /auth and /healthz to :8090
 ```
@@ -66,6 +66,9 @@ to another release:
 scripts/vendor-protos.sh v0.16.0
 npm run generate
 ```
+
+lore-web's own services live in [api/](api) and import the vendored protos;
+[buf.yaml](buf.yaml) makes the two directories one workspace.
 
 ## License
 
