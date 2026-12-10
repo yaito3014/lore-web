@@ -8,10 +8,14 @@ import {
 } from "@connectrpc/connect";
 import { createGrpcTransport } from "@connectrpc/connect-node";
 import { createConnectTransport } from "@connectrpc/connect-web";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
+import { HistoryService } from "#gen/lore_web/v1/history_pb.js";
 import { BranchSchema, RepositorySchema } from "#gen/lore/model/v1/model_pb.js";
 import { RepositoryService } from "#gen/lore/repository/v1/repository_pb.js";
 import { RevisionService } from "#gen/lore/revision/v1/revision_pb.js";
+import { RevisionSchema } from "#gen/lore/thin_client/v1/model_pb.js";
+import { ThinClientService } from "#gen/lore/thin_client/v1/thin_client_pb.js";
 import { createSessionStore, SESSION_COOKIE } from "#session";
 import { startGrpcServer } from "../testing/grpc-server.ts";
 import { createLoreProxy, PARTITION_HEADER } from "./index.ts";
@@ -215,6 +219,171 @@ describe("createLoreProxy", () => {
         ),
       );
       expect(seen.repositoryId).toBeNull();
+    });
+  });
+
+  it("answers BranchGet from loreserver", async () => {
+    const { browser, signIn } = await setup((router) =>
+      router.service(RevisionService, {
+        branchGet: (req) => ({
+          branch: create(BranchSchema, {
+            name: req.query.case === "name" ? req.query.value : "",
+          }),
+        }),
+      }),
+    );
+    const client = createClient(RevisionService, browser(signIn()));
+    const response = await client.branchGet(
+      { query: { case: "name", value: "feature/x" } },
+      { headers: { [PARTITION_HEADER]: encodeBinaryHeader(repoId) } },
+    );
+    expect(response.branch?.name).toBe("feature/x");
+  });
+
+  describe("BranchHistory", () => {
+    const signature = (n: number) => new Uint8Array(32).fill(n);
+    const inRepo = {
+      headers: { [PARTITION_HEADER]: encodeBinaryHeader(repoId) },
+    };
+
+    async function setupHistory({
+      numbers,
+      revisionInfo,
+    }: {
+      numbers: readonly number[];
+      revisionInfo?: (n: number) => Promise<void>;
+    }) {
+      const upstream: { method: string; headers: Headers; start?: unknown }[] =
+        [];
+      const { browser, signIn } = await setup((router) => {
+        router.service(RevisionService, {
+          revisionList(req, ctx) {
+            upstream.push({
+              method: "revisionList",
+              headers: ctx.requestHeader,
+              start: req.start,
+            });
+            return {
+              items: numbers.map((n) => ({
+                number: BigInt(n),
+                signature: signature(n),
+              })),
+              signatureForward: signature(0xf0),
+              signatureBackward: signature(0xb0),
+            };
+          },
+        });
+        router.service(ThinClientService, {
+          async revisionInfo(req, ctx) {
+            upstream.push({
+              method: "revisionInfo",
+              headers: ctx.requestHeader,
+            });
+            if (req.query.case !== "signature") throw new Error("by signature");
+            const n = req.query.value[0] ?? 0;
+            await revisionInfo?.(n);
+            return {
+              revision: create(RevisionSchema, {
+                signature: req.query.value,
+                number: BigInt(n),
+                commitMessage: `revision ${n}`,
+              }),
+            };
+          },
+        });
+      });
+      return {
+        client: (cookie = signIn()) =>
+          createClient(HistoryService, browser(cookie)),
+        upstream,
+      };
+    }
+
+    it("returns the page's revisions in order, with details and cursors", async () => {
+      const { client, upstream } = await setupHistory({
+        numbers: [3, 2, 1],
+        // Answer out of order: the newest revision last.
+        revisionInfo: (n) => sleep(10 * n),
+      });
+      const response = await client().branchHistory(
+        { start: { case: "signature", value: signature(7) } },
+        inRepo,
+      );
+      expect(
+        response.revisions.map((r) => [r.number, r.commitMessage]),
+      ).toEqual([
+        [3n, "revision 3"],
+        [2n, "revision 2"],
+        [1n, "revision 1"],
+      ]);
+      expect(response.signatureForward).toEqual(signature(0xf0));
+      expect(response.signatureBackward).toEqual(signature(0xb0));
+      expect(upstream[0]?.start).toEqual({
+        case: "signature",
+        value: signature(7),
+      });
+      expect(upstream.map((u) => u.method).sort()).toEqual([
+        "revisionInfo",
+        "revisionInfo",
+        "revisionInfo",
+        "revisionList",
+      ]);
+      for (const { headers } of upstream) {
+        expect(headers.get("authorization")).toBe("Bearer lore-token");
+        expect(headers.get(PARTITION_HEADER)).toBe(encodeBinaryHeader(repoId));
+      }
+    });
+
+    it("keeps at most 8 RevisionInfo calls in flight", async () => {
+      let inFlight = 0;
+      let most = 0;
+      const { client } = await setupHistory({
+        numbers: Array.from({ length: 20 }, (_, i) => 20 - i),
+        revisionInfo: async () => {
+          most = Math.max(most, ++inFlight);
+          await sleep(5);
+          inFlight--;
+        },
+      });
+      const response = await client().branchHistory({}, inRepo);
+      expect(response.revisions).toHaveLength(20);
+      expect(most).toBe(8);
+    });
+
+    it("passes an error from RevisionInfo on", async () => {
+      const { client } = await setupHistory({
+        numbers: [2, 1],
+        revisionInfo: (n) => {
+          if (n === 1) throw new ConnectError("gone", Code.NotFound);
+          return Promise.resolve();
+        },
+      });
+      await expect(client().branchHistory({}, inRepo)).rejects.toMatchObject({
+        code: Code.NotFound,
+      });
+    });
+
+    it("refuses a caller without a session before reaching loreserver", async () => {
+      const { client, upstream } = await setupHistory({ numbers: [1] });
+      await expect(client("").branchHistory({}, inRepo)).rejects.toMatchObject({
+        code: Code.Unauthenticated,
+      });
+      expect(upstream).toEqual([]);
+    });
+
+    it("refuses an invalid repository id before reaching loreserver", async () => {
+      const { client, upstream } = await setupHistory({ numbers: [1] });
+      await expect(
+        client().branchHistory(
+          {},
+          {
+            headers: {
+              [PARTITION_HEADER]: encodeBinaryHeader(new Uint8Array(16)),
+            },
+          },
+        ),
+      ).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(upstream).toEqual([]);
     });
   });
 });
