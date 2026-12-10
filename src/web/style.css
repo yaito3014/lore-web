@@ -135,3 +135,8 @@ main h2:not(:first-child) {
 header h1 a {
   color: inherit;
 }
+.pager {
+  display: flex;
+  gap: 1rem;
+  margin-top: 1rem;
+}

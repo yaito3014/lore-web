@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package lore_web.v1;
+
+import "lore/revision/v1/revision.proto";
+import "lore/thin_client/v1/model.proto";
+
+// Serves pages that would otherwise take the browser one Lore call per row.
+// Calls are repository-scoped like Lore's own, through the lore-partition-bin
+// request header.
+service HistoryService {
+  // A page of a branch's history with each revision's details: RevisionList,
+  // then RevisionInfo for every revision on the page.
+  rpc BranchHistory(lore.revision.v1.RevisionListRequest) returns (BranchHistoryResponse);
+}
+
+// A page of revisions, newest to oldest, with the cursors RevisionList gave.
+message BranchHistoryResponse {
+  repeated lore.thin_client.v1.Revision revisions = 1;
+  // Feed back as the request's start.signature for the next newer page.
+  optional bytes signature_forward = 2;
+  // Feed back as the request's start.signature for the next older page.
+  optional bytes signature_backward = 3;
+}

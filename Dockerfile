@@ -1,7 +1,8 @@
 FROM node:26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS build
 WORKDIR /app
-COPY package.json package-lock.json buf.gen.yaml ./
+COPY package.json package-lock.json buf.yaml buf.gen.yaml ./
 COPY proto proto
+COPY api api
 RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev

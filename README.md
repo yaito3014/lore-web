@@ -15,7 +15,7 @@ that read that file (fnm, nodenv, mise with `idiomatic_version_file_enable_tools
 including `node`) pick it up.
 
 ```sh
-npm ci          # also generates src/gen from proto/
+npm ci          # also generates src/gen from proto/ and api/
 npm run dev:server
 npm run dev:web # Vite on :5173, proxying /api, /auth and /healthz to :8090
 ```
@@ -38,8 +38,11 @@ user's token, for the methods allowlisted in
 [src/server/lore/index.ts](src/server/lore/index.ts). Repository-scoped calls
 name the repository in the `lore-partition-bin` header, which the backend
 checks and passes on; loreserver then asks kaguya-auth whether the user may
-access that repository. Sessions do not survive
-a restart, so run a single replica.
+access that repository. Where a page would otherwise take one Lore call per
+row, the backend serves lore-web's own service from [api/](api) under the
+same prefix: `HistoryService.BranchHistory` calls `RevisionList`, then
+`RevisionInfo` for each revision on the page. Sessions do not survive a
+restart, so run a single replica.
 
 ### Configuration
 
@@ -66,6 +69,9 @@ to another release:
 scripts/vendor-protos.sh v0.16.0
 npm run generate
 ```
+
+lore-web's own services live in [api/](api) and import the vendored protos;
+[buf.yaml](buf.yaml) makes the two directories one workspace.
 
 ## License
 
