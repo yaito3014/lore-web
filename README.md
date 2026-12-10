@@ -38,8 +38,11 @@ user's token, for the methods allowlisted in
 [src/server/lore/index.ts](src/server/lore/index.ts). Repository-scoped calls
 name the repository in the `lore-partition-bin` header, which the backend
 checks and passes on; loreserver then asks kaguya-auth whether the user may
-access that repository. Sessions do not survive
-a restart, so run a single replica.
+access that repository. Where a page would otherwise take one Lore call per
+row, the backend serves lore-web's own service from [api/](api) under the
+same prefix: `HistoryService.BranchHistory` calls `RevisionList`, then
+`RevisionInfo` for each revision on the page. Sessions do not survive a
+restart, so run a single replica.
 
 ### Configuration
 
