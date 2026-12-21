@@ -1,16 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import type { Branch, Repository } from "#gen/lore/model/v1/model_pb.js";
 import { hex } from "./hex.ts";
 import { LoadError } from "./LoadError.tsx";
-import { inRepository, repositoryService, revisionService } from "./lore.ts";
-
-async function getRepository(name: string): Promise<Repository> {
-  const { repository } = await repositoryService.repositoryGet({
-    query: { case: "name", value: name },
-  });
-  if (!repository) throw new Error(`loreserver returned no ${name}`);
-  return repository;
-}
+import { inRepository, revisionService } from "./lore.ts";
+import { repositoryQuery } from "./queries.ts";
+import { joinRepositoryName, type RepositoryPath } from "./repository-name.ts";
 
 async function listBranches(repositoryId: Uint8Array): Promise<Branch[]> {
   const branches: Branch[] = [];
@@ -23,7 +18,13 @@ async function listBranches(repositoryId: Uint8Array): Promise<Branch[]> {
   return branches.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function BranchList({ repository }: { repository: Repository }) {
+function BranchList({
+  path,
+  repository,
+}: {
+  path: RepositoryPath;
+  repository: Repository;
+}) {
   const id = hex(repository.id);
   const branches = useQuery({
     queryKey: ["branches", id],
@@ -44,7 +45,12 @@ function BranchList({ repository }: { repository: Repository }) {
         return (
           <li key={hex(branch.id)}>
             <div className="name">
-              {branch.name}
+              <Link
+                to="/$owner/$repo/history/$"
+                params={{ ...path, _splat: branch.name }}
+              >
+                {branch.name}
+              </Link>
               {branch.name === repository.defaultBranchName && (
                 <span className="badge">default</span>
               )}
@@ -61,11 +67,9 @@ function BranchList({ repository }: { repository: Repository }) {
   );
 }
 
-export function RepositoryPage({ name }: { name: string }) {
-  const repository = useQuery({
-    queryKey: ["repository", name],
-    queryFn: () => getRepository(name),
-  });
+export function RepositoryPage({ path }: { path: RepositoryPath }) {
+  const name = joinRepositoryName(path);
+  const repository = useQuery(repositoryQuery(name));
 
   let body;
   if (repository.isPending) {
@@ -77,7 +81,7 @@ export function RepositoryPage({ name }: { name: string }) {
       <>
         {repository.data.description && <p>{repository.data.description}</p>}
         <h2>Branches</h2>
-        <BranchList repository={repository.data} />
+        <BranchList path={path} repository={repository.data} />
       </>
     );
   }
