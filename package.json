@@ -19,6 +19,7 @@
     "generate": "buf generate",
     "dev:server": "node --watch src/server/main.ts",
     "dev:web": "vite",
+    "dev:kaguya": "scripts/dev-kaguya.sh",
     "build": "vite build",
     "start": "node src/server/main.ts",
     "test": "vitest run",

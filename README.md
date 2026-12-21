@@ -20,6 +20,12 @@ npm run dev:server
 npm run dev:web # Vite on :5173, proxying /api, /auth and /healthz to :8090
 ```
 
+To try a change against the real deployment, `npm run dev:kaguya` runs both
+against kaguya's loreserver and kaguya-auth, reached through an SSH tunnel to
+their containers (`ssh kaguya` by default; see the script for overrides). It
+reads the OIDC issuer and client ID from kaguya's `.env`, and sign-in needs
+the redirect URI below registered at the provider.
+
 Before pushing: `npm run format:check`, `npm run lint`, `npm run typecheck`,
 `npm test`, `npm run build` (what CI runs).
 
